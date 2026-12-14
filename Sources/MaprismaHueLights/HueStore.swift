@@ -942,11 +942,13 @@ final class HueStore: ObservableObject {
                 targetName: draft.targetName,
                 triggerKind: draft.triggerKind,
                 time: draft.time,
+                endTime: draft.endTime,
                 offsetMin: draft.offsetMin,
                 days: draft.days,
                 action: draft.action,
                 bri: draft.action == "on" ? draft.bri : nil,
                 sceneID: draft.action == "scene" ? draft.sceneID : "",
+                themeID: draft.action == "theme" ? draft.themeID : "",
                 fadeMin: draft.fadeMin,
                 source: "local"
             )
@@ -969,11 +971,13 @@ final class HueStore: ObservableObject {
                     targetName: draft.targetName,
                     triggerKind: draft.triggerKind,
                     time: draft.time,
+                    endTime: draft.endTime,
                     offsetMin: draft.offsetMin,
                     days: draft.days,
                     action: draft.action,
                     bri: draft.action == "on" ? draft.bri : nil,
                     sceneID: draft.action == "scene" ? draft.sceneID : "",
+                    themeID: draft.action == "theme" ? draft.themeID : "",
                     fadeMin: draft.fadeMin,
                     source: "local"
                 )
@@ -1033,7 +1037,18 @@ final class HueStore: ObservableObject {
         for action in due {
             if !action.sceneID.isEmpty {
                 client.recallScene(id: action.sceneID)
-            } else if action.targetKind == "room" {
+            } else if action.action == "theme" {
+                guard let theme = allThemes.first(where: { $0.id == action.themeID }) else { continue }
+                if action.targetKind == "room" || action.targetKind == "zone" {
+                    if let room = snapshot.rooms.first(where: { $0.id == action.targetID || $0.hueID == action.targetID }) {
+                        for light in room.lights {
+                            applyTheme(theme, to: light)
+                        }
+                    }
+                } else if let light = snapshot.allLights.first(where: { $0.id == action.targetID }) {
+                    applyTheme(theme, to: light)
+                }
+            } else if action.targetKind == "room" || action.targetKind == "zone" {
                 if let room = snapshot.rooms.first(where: { $0.id == action.targetID || $0.hueID == action.targetID }) {
                     let on = action.action != "off"
                     setRoom(room, on: on, bri: on ? action.bri : nil)

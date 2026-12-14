@@ -1896,6 +1896,14 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
         }
 
         var whenExtended: [String: Any] = ["start_at": ["time_point": timePoint]]
+        let trimmedEnd = draft.endTime.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedEnd.isEmpty {
+            let eparts = trimmedEnd.split(separator: ":")
+            guard eparts.count == 2,
+                  let eh = Int(eparts[0]), let em = Int(eparts[1]),
+                  (0...23).contains(eh), (0...59).contains(em) else { return nil }
+            whenExtended["end_at"] = ["time_point": ["type": "time", "time": ["hour": eh, "minute": em]]]
+        }
         if !draft.days.isEmpty {
             whenExtended["recurrence_days"] = draft.days
         }
@@ -1934,6 +1942,24 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
         if draft.action == "scene" {
             guard HueColorMath.validUUID(draft.sceneID) else { return nil }
             what = [["group": group, "recall": ["rid": draft.sceneID, "rtype": "scene"]]]
+        } else if draft.action == "theme" {
+            let builtIn = HueLightTheme.builtIn.first(where: { $0.id == draft.themeID })
+            let briVal = Double(HueColorMath.clamp(draft.bri ?? builtIn?.brightness ?? 80, 1, 100))
+            let mirekVal = draft.themeMirek ?? builtIn?.mirek
+            let hexVal = !draft.themeHex.isEmpty ? draft.themeHex : (builtIn?.hex ?? "")
+            var act: [String: Any] = [
+                "on": ["on": true],
+                "dimming": ["brightness": briVal],
+            ]
+            if let m = mirekVal {
+                act["color_temperature"] = ["mirek": HueColorMath.clamp(m, 153, 500)]
+            } else if !hexVal.isEmpty, let xy = HueColorMath.hexToXY(hexVal) {
+                act["color"] = ["xy": ["x": xy.0, "y": xy.1]]
+            }
+            let actions: [[String: Any]] = lightIDs.map { lid in
+                ["target": ["rid": lid, "rtype": "light"], "action": act]
+            }
+            what = [["group": group, "actions": actions]]
         } else {
             var act: [String: Any] = ["on": ["on": draft.action != "off"]]
             if draft.action != "off", let bri = draft.bri {

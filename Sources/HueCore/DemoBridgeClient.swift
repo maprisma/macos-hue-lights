@@ -478,11 +478,13 @@ public final class DemoBridgeClient: HueBridgeControlling {
             targetName: draft.targetName,
             triggerKind: draft.triggerKind,
             time: draft.time,
+            endTime: draft.endTime,
             offsetMin: draft.offsetMin,
             days: draft.days,
             action: draft.action,
             bri: draft.action == "on" ? draft.bri : nil,
             sceneID: draft.action == "scene" ? draft.sceneID : "",
+            themeID: draft.action == "theme" ? draft.themeID : "",
             fadeMin: draft.fadeMin,
             source: "bridge"
         )
@@ -502,11 +504,13 @@ public final class DemoBridgeClient: HueBridgeControlling {
             targetName: draft.targetName,
             triggerKind: draft.triggerKind,
             time: draft.time,
+            endTime: draft.endTime,
             offsetMin: draft.offsetMin,
             days: draft.days,
             action: draft.action,
             bri: draft.action == "on" ? draft.bri : nil,
             sceneID: draft.action == "scene" ? draft.sceneID : "",
+            themeID: draft.action == "theme" ? draft.themeID : "",
             fadeMin: draft.fadeMin,
             source: schedules[idx].source
         )

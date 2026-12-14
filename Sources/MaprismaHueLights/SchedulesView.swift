@@ -214,7 +214,7 @@ private struct ScheduleCard: View {
         case "sunset":
             return offsetLabel(base: store.tr("Sunset"), offset: schedule.offsetMin)
         default:
-            return schedule.time
+            return schedule.endTime.isEmpty ? schedule.time : "\(schedule.time)–\(schedule.endTime)"
         }
     }
 
@@ -238,6 +238,12 @@ private struct ScheduleCard: View {
 
     private var actionText: String {
         if schedule.action == "off" { return store.tr("Off") }
+        if schedule.action == "theme" {
+            if let th = store.allThemes.first(where: { $0.id == schedule.themeID }) {
+                return "\(store.tr("Light Themes")): \(th.name)"
+            }
+            return store.tr("Light Themes")
+        }
         if schedule.action == "scene" {
             if let sceneName = store.sceneName(for: schedule.sceneID) {
                 return "\(store.tr("Scene")): \(sceneName)"
@@ -271,10 +277,14 @@ private struct NewScheduleSheet: View {
     @State private var triggerKind: String = "time"
     @State private var hour: Int = 7
     @State private var minute: Int = 30
+    @State private var hasEndTime: Bool = false
+    @State private var endHour: Int = 22
+    @State private var endMinute: Int = 0
     @State private var offsetMin: Int = 0
     @State private var selectedDays: Set<String> = []
     @State private var action: String = "on"
     @State private var sceneID: String = ""
+    @State private var themeID: String = ""
     @State private var brightness: Double = 80
     @State private var fadeMin: Int = 0
 
@@ -330,6 +340,21 @@ private struct NewScheduleSheet: View {
             mins.sort()
         }
         return mins
+    }
+
+    private var endMinuteOptions: [Int] {
+        var mins = Array(stride(from: 0, to: 60, by: 5))
+        if !mins.contains(endMinute) {
+            mins.append(endMinute)
+            mins.sort()
+        }
+        return mins
+    }
+
+    private var targetScenes: [HueScene] {
+        guard let opt = targetOptions.first(where: { $0.key == selectedTargetKey }),
+              opt.kind == "room" || opt.kind == "zone" else { return [] }
+        return store.snapshot.rooms.first(where: { $0.id == opt.targetID })?.scenes ?? []
     }
 
     var body: some View {
@@ -402,6 +427,28 @@ private struct NewScheduleSheet: View {
                                 .labelsHidden()
                                 .frame(width: 72)
                             }
+                            HStack(spacing: 8) {
+                                Toggle(store.tr("Turn off"), isOn: $hasEndTime)
+                                    .toggleStyle(.checkbox)
+                                    .font(store.scaledFont(11.5))
+                                if hasEndTime {
+                                    Picker(store.tr("Hour"), selection: $endHour) {
+                                        ForEach(0..<24, id: \.self) { h in
+                                            Text(String(format: "%02d", h)).tag(h)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 72)
+                                    Text(":")
+                                    Picker(store.tr("Minute"), selection: $endMinute) {
+                                        ForEach(endMinuteOptions, id: \.self) { m in
+                                            Text(String(format: "%02d", m)).tag(m)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 72)
+                                }
+                            }
                         } else {
                             Stepper(
                                 value: $offsetMin,
@@ -440,21 +487,45 @@ private struct NewScheduleSheet: View {
                         Picker(store.tr("Action"), selection: $action) {
                             Text(store.tr("Turn on")).tag("on")
                             Text(store.tr("Turn off")).tag("off")
-                            if !sceneID.isEmpty {
+                            Text(store.tr("Light Themes")).tag("theme")
+                            if !targetScenes.isEmpty || !sceneID.isEmpty {
                                 Text(store.tr("Scene")).tag("scene")
                             }
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
+                        .onChange(of: action) { next in
+                            if next == "theme", themeID.isEmpty, let first = store.allThemes.first {
+                                themeID = first.id
+                            } else if next == "scene", sceneID.isEmpty, let first = targetScenes.first {
+                                sceneID = first.id
+                            }
+                        }
 
-                        if action == "scene", !sceneID.isEmpty {
-                            HStack {
-                                Text(store.tr("Scene"))
-                                    .font(store.scaledFont(11.5))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(store.sceneName(for: sceneID) ?? sceneID)
-                                    .font(store.scaledFont(11.5, weight: .medium))
+                        if action == "theme" {
+                            Picker(store.tr("Light Themes"), selection: $themeID) {
+                                ForEach(store.allThemes) { th in
+                                    Text(th.name).tag(th.id)
+                                }
+                            }
+                            .labelsHidden()
+                        } else if action == "scene" {
+                            if !targetScenes.isEmpty {
+                                Picker(store.tr("Scene"), selection: $sceneID) {
+                                    ForEach(targetScenes) { sc in
+                                        Text(sc.name).tag(sc.id)
+                                    }
+                                }
+                                .labelsHidden()
+                            } else if !sceneID.isEmpty {
+                                HStack {
+                                    Text(store.tr("Scene"))
+                                        .font(store.scaledFont(11.5))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(store.sceneName(for: sceneID) ?? sceneID)
+                                        .font(store.scaledFont(11.5, weight: .medium))
+                                }
                             }
                         } else if action == "on" {
                             HStack {
@@ -516,10 +587,19 @@ private struct NewScheduleSheet: View {
                     hour = HueColorMath.clamp(Int(parts[0]) ?? 7, 0, 23)
                     minute = HueColorMath.clamp(Int(parts[1]) ?? 0, 0, 59)
                 }
+                if !existing.endTime.isEmpty {
+                    let eparts = existing.endTime.split(separator: ":")
+                    if eparts.count == 2 {
+                        hasEndTime = true
+                        endHour = HueColorMath.clamp(Int(eparts[0]) ?? 22, 0, 23)
+                        endMinute = HueColorMath.clamp(Int(eparts[1]) ?? 0, 0, 59)
+                    }
+                }
                 offsetMin = existing.offsetMin
                 selectedDays = Set(existing.days.map { $0.lowercased() })
                 action = existing.action
                 sceneID = existing.sceneID
+                themeID = existing.themeID
                 if let b = existing.bri {
                     brightness = Double(HueColorMath.clamp(b, 1, 100))
                 }
@@ -539,8 +619,10 @@ private struct NewScheduleSheet: View {
     private func save() {
         guard let opt = targetOptions.first(where: { $0.key == selectedTargetKey }) else { return }
         let timeStr = String(format: "%02d:%02d", hour, minute)
+        let endTimeStr = (triggerKind == "time" && hasEndTime) ? String(format: "%02d:%02d", endHour, endMinute) : ""
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = title.isEmpty ? "\(opt.label) \(triggerKind == "time" ? timeStr : triggerKind.capitalized)" : title
+        let selectedTheme = action == "theme" ? store.allThemes.first(where: { $0.id == themeID }) : nil
         let draft = HueScheduleDraft(
             name: finalName,
             targetKind: opt.kind,
@@ -548,11 +630,15 @@ private struct NewScheduleSheet: View {
             targetName: opt.label,
             triggerKind: triggerKind,
             time: timeStr,
+            endTime: endTimeStr,
             offsetMin: offsetMin,
             days: Array(selectedDays).sorted(),
             action: action,
-            bri: action == "on" ? Int(brightness) : nil,
+            bri: action == "on" ? Int(brightness) : (selectedTheme?.brightness),
             sceneID: action == "scene" ? sceneID : "",
+            themeID: action == "theme" ? themeID : "",
+            themeMirek: selectedTheme?.mirek,
+            themeHex: selectedTheme?.hex ?? "",
             fadeMin: fadeMin
         )
         if let existing = editing {

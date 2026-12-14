@@ -9,6 +9,7 @@ public struct LocalScheduleAction: Equatable, Sendable {
     public let action: String
     public let bri: Int?
     public let sceneID: String
+    public let themeID: String
 
     public init(
         scheduleID: String,
@@ -17,7 +18,8 @@ public struct LocalScheduleAction: Equatable, Sendable {
         targetID: String,
         action: String,
         bri: Int? = nil,
-        sceneID: String = ""
+        sceneID: String = "",
+        themeID: String = ""
     ) {
         self.scheduleID = scheduleID
         self.scheduleName = scheduleName
@@ -26,6 +28,7 @@ public struct LocalScheduleAction: Equatable, Sendable {
         self.action = action
         self.bri = bri
         self.sceneID = sceneID
+        self.themeID = themeID
     }
 }
 
@@ -59,13 +62,11 @@ public final class LocalScheduler {
         let nowMinutes = hour * 60 + minute
         let bucket = String(format: "%04d-%02d-%02d %02d:%02d", year, month, day, hour, minute)
         let dayName = Self.weekdayName(for: weekday)
+        let prevDayName = Self.weekdayName(for: weekday == 1 ? 7 : weekday - 1)
 
         var actions: [LocalScheduleAction] = []
         for schedule in schedules where schedule.enabled && schedule.source == "local" {
-            if !schedule.days.isEmpty {
-                let lowered = schedule.days.map { $0.lowercased() }
-                guard lowered.contains(dayName) else { continue }
-            }
+            let loweredDays = schedule.days.map { $0.lowercased() }
 
             let targetMinutes: Int
             switch schedule.triggerKind {
@@ -78,19 +79,44 @@ public final class LocalScheduler {
                 targetMinutes = parsed
             }
 
-            guard targetMinutes == nowMinutes else { continue }
-            if lastFiredBucket[schedule.id] == bucket { continue }
-            lastFiredBucket[schedule.id] = bucket
+            if (loweredDays.isEmpty || loweredDays.contains(dayName))
+                && targetMinutes == nowMinutes
+                && lastFiredBucket[schedule.id] != bucket {
+                lastFiredBucket[schedule.id] = bucket
+                actions.append(LocalScheduleAction(
+                    scheduleID: schedule.id,
+                    scheduleName: schedule.name,
+                    targetKind: schedule.targetKind,
+                    targetID: schedule.targetID,
+                    action: schedule.action,
+                    bri: schedule.action == "on" ? schedule.bri : nil,
+                    sceneID: schedule.sceneID,
+                    themeID: schedule.themeID
+                ))
+            }
 
-            actions.append(LocalScheduleAction(
-                scheduleID: schedule.id,
-                scheduleName: schedule.name,
-                targetKind: schedule.targetKind,
-                targetID: schedule.targetID,
-                action: schedule.action,
-                bri: schedule.action == "on" ? schedule.bri : nil,
-                sceneID: schedule.sceneID
-            ))
+            if !schedule.endTime.isEmpty,
+               schedule.action != "off",
+               let endMinutes = Self.parseMinutes(schedule.endTime),
+               endMinutes != targetMinutes,
+               endMinutes == nowMinutes {
+                let endDayOK = loweredDays.isEmpty
+                    || (endMinutes < targetMinutes ? loweredDays.contains(prevDayName) : loweredDays.contains(dayName))
+                let endKey = "\(schedule.id):end"
+                if endDayOK && lastFiredBucket[endKey] != bucket {
+                    lastFiredBucket[endKey] = bucket
+                    actions.append(LocalScheduleAction(
+                        scheduleID: schedule.id,
+                        scheduleName: schedule.name,
+                        targetKind: schedule.targetKind,
+                        targetID: schedule.targetID,
+                        action: "off",
+                        bri: nil,
+                        sceneID: "",
+                        themeID: ""
+                    ))
+                }
+            }
         }
         return actions
     }

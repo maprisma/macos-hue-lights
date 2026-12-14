@@ -11,14 +11,19 @@ public struct HueScheduleDraft: Equatable, Sendable {
     public var triggerKind: String
     /// "HH:MM"
     public var time: String
-    /// Offset in minutes for sunrise/sunset (-60...60)
+    /// Optional "HH:MM" end time (turns target off)
+    public var endTime: String
+    /// Offset in minutes for sunrise/sunset (-120...120)
     public var offsetMin: Int
     /// Weekday names (e.g. ["monday", "tuesday"]), empty = daily
     public var days: [String]
-    /// "on", "off", or "scene"
+    /// "on", "off", "scene", or "theme"
     public var action: String
     public var bri: Int?
     public var sceneID: String
+    public var themeID: String
+    public var themeMirek: Int?
+    public var themeHex: String
     public var fadeMin: Int
 
     public init(
@@ -28,11 +33,15 @@ public struct HueScheduleDraft: Equatable, Sendable {
         targetName: String,
         triggerKind: String = "time",
         time: String = "07:00",
+        endTime: String = "",
         offsetMin: Int = 0,
         days: [String] = [],
         action: String = "on",
         bri: Int? = 80,
         sceneID: String = "",
+        themeID: String = "",
+        themeMirek: Int? = nil,
+        themeHex: String = "",
         fadeMin: Int = 0
     ) {
         self.name = name
@@ -41,11 +50,15 @@ public struct HueScheduleDraft: Equatable, Sendable {
         self.targetName = targetName
         self.triggerKind = triggerKind
         self.time = time
+        self.endTime = endTime
         self.offsetMin = offsetMin
         self.days = days
         self.action = action
         self.bri = bri
         self.sceneID = sceneID
+        self.themeID = themeID
+        self.themeMirek = themeMirek
+        self.themeHex = themeHex
         self.fadeMin = fadeMin
     }
 }

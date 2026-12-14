@@ -451,14 +451,17 @@ public struct HueSchedule: Identifiable, Equatable, Hashable, Codable, Sendable 
     public var triggerKind: String
     /// "HH:MM" when triggerKind == "time"
     public var time: String
-    /// Offset in minutes for sunrise/sunset (-60...60)
+    /// Optional "HH:MM" end time (turns target off)
+    public var endTime: String
+    /// Offset in minutes for sunrise/sunset (-120...120)
     public var offsetMin: Int
     /// Weekday names: ["monday", "tuesday", ...], empty = daily
     public var days: [String]
-    /// "on", "off", or "scene"
+    /// "on", "off", "scene", or "theme"
     public var action: String
     public var bri: Int?
     public var sceneID: String
+    public var themeID: String
     public var fadeMin: Int
     /// Always "bridge" for schedules stored on the Hue Bridge.
     public var source: String
@@ -470,9 +473,11 @@ public struct HueSchedule: Identifiable, Equatable, Hashable, Codable, Sendable 
         case targetName = "target_name"
         case triggerKind = "trigger_kind"
         case time
+        case endTime = "end_time"
         case offsetMin = "offset_min"
         case days, action, bri
         case sceneID = "scene_id"
+        case themeID = "theme_id"
         case fadeMin = "fade_min"
         case source
     }
@@ -486,11 +491,13 @@ public struct HueSchedule: Identifiable, Equatable, Hashable, Codable, Sendable 
         targetName: String,
         triggerKind: String = "time",
         time: String = "07:00",
+        endTime: String = "",
         offsetMin: Int = 0,
         days: [String] = [],
         action: String = "on",
         bri: Int? = 80,
         sceneID: String = "",
+        themeID: String = "",
         fadeMin: Int = 0,
         source: String = "bridge"
     ) {
@@ -502,13 +509,36 @@ public struct HueSchedule: Identifiable, Equatable, Hashable, Codable, Sendable 
         self.targetName = targetName
         self.triggerKind = triggerKind
         self.time = time
+        self.endTime = endTime
         self.offsetMin = offsetMin
         self.days = days
         self.action = action
         self.bri = bri
         self.sceneID = sceneID
+        self.themeID = themeID
         self.fadeMin = fadeMin
         self.source = source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Schedule"
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        targetKind = try c.decodeIfPresent(String.self, forKey: .targetKind) ?? "room"
+        targetID = try c.decodeIfPresent(String.self, forKey: .targetID) ?? ""
+        targetName = try c.decodeIfPresent(String.self, forKey: .targetName) ?? ""
+        triggerKind = try c.decodeIfPresent(String.self, forKey: .triggerKind) ?? "time"
+        time = try c.decodeIfPresent(String.self, forKey: .time) ?? "07:00"
+        endTime = try c.decodeIfPresent(String.self, forKey: .endTime) ?? ""
+        offsetMin = try c.decodeIfPresent(Int.self, forKey: .offsetMin) ?? 0
+        days = try c.decodeIfPresent([String].self, forKey: .days) ?? []
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? "on"
+        bri = try c.decodeIfPresent(Int.self, forKey: .bri)
+        sceneID = try c.decodeIfPresent(String.self, forKey: .sceneID) ?? ""
+        themeID = try c.decodeIfPresent(String.self, forKey: .themeID) ?? ""
+        fadeMin = try c.decodeIfPresent(Int.self, forKey: .fadeMin) ?? 0
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "bridge"
     }
 
     public init(json: [String: Any]) {
@@ -521,12 +551,14 @@ public struct HueSchedule: Identifiable, Equatable, Hashable, Codable, Sendable 
         let tk = JSONValue.string(json, "trigger_kind")
         triggerKind = tk.isEmpty ? "time" : tk
         time = JSONValue.string(json, "time")
+        endTime = JSONValue.string(json, "end_time")
         offsetMin = JSONValue.optionalInt(json, "offset_min") ?? 0
         days = JSONValue.strings(json, "days")
         let act = JSONValue.string(json, "action")
         action = act.isEmpty ? "on" : act
         bri = JSONValue.optionalInt(json, "bri")
         sceneID = JSONValue.string(json, "scene_id")
+        themeID = JSONValue.string(json, "theme_id")
         fadeMin = JSONValue.optionalInt(json, "fade_min") ?? 0
         let src = JSONValue.string(json, "source")
         source = src.isEmpty ? "bridge" : src
@@ -1973,11 +2005,23 @@ public enum HueModelBuilder {
             }
 
             let days = (whenDict["recurrence_days"] as? [String]) ?? []
+            var endTimeStr = ""
+            if let endAt = whenDict["end_at"] as? [String: Any],
+               let endTP = endAt["time_point"] as? [String: Any],
+               (endTP["type"] as? String) == "time",
+               let et = endTP["time"] as? [String: Any] {
+                let eh = HueColorMath.clamp(JSONValue.optionalInt(et, "hour") ?? 0, 0, 23)
+                let em = HueColorMath.clamp(JSONValue.optionalInt(et, "minute") ?? 0, 0, 59)
+                endTimeStr = String(format: "%02d:%02d", eh, em)
+            }
 
             // Action & brightness & fade
             var action = "on"
             var bri: Int? = nil
             var sceneID = ""
+            var themeID = ""
+            var parsedMirek: Int? = nil
+            var parsedXY: (Double, Double)? = nil
             var matchedWhat = false
             if let whatList = config["what"] as? [[String: Any]] {
                 for entry in whatList {
@@ -1997,6 +2041,18 @@ public enum HueModelBuilder {
                                 if isOn, let dim = act["dimming"] as? [String: Any],
                                    let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
                                     bri = Int(b.rounded())
+                                }
+                                if isOn {
+                                    if let ct = act["color_temperature"] as? [String: Any],
+                                       let m = JSONValue.optionalInt(ct, "mirek") {
+                                        parsedMirek = HueColorMath.clamp(m, 153, 500)
+                                    }
+                                    if let col = act["color"] as? [String: Any],
+                                       let xy = col["xy"] as? [String: Any],
+                                       let x = HueColorMath.finite(xy["x"], low: 0.0, high: 1.0),
+                                       let y = HueColorMath.finite(xy["y"], low: 0.0, high: 1.0) {
+                                        parsedXY = (x, y)
+                                    }
                                 }
                                 break
                             }
@@ -2038,6 +2094,20 @@ public enum HueModelBuilder {
                     }
                 }
             }
+            if action == "on", let b = bri, (parsedMirek != nil || parsedXY != nil) {
+                for th in HueLightTheme.builtIn where abs(th.brightness - b) <= 1 {
+                    if let pm = parsedMirek, let tm = th.mirek, abs(tm - pm) <= 2 {
+                        action = "theme"
+                        themeID = th.id
+                        break
+                    } else if let pxy = parsedXY, th.mirek == nil, let txy = HueColorMath.hexToXY(th.hex),
+                              abs(txy.0 - pxy.0) <= 0.015, abs(txy.1 - pxy.1) <= 0.015 {
+                        action = "theme"
+                        themeID = th.id
+                        break
+                    }
+                }
+            }
             var fadeMin = 0
             if let fade = config["fade_in_duration"] as? [String: Any],
                let secs = JSONValue.optionalInt(fade, "seconds") {
@@ -2056,11 +2126,13 @@ public enum HueModelBuilder {
                 targetName: targetName,
                 triggerKind: triggerKind,
                 time: timeStr,
+                endTime: endTimeStr,
                 offsetMin: offsetMin,
                 days: days,
                 action: action,
                 bri: bri,
                 sceneID: sceneID,
+                themeID: themeID,
                 fadeMin: fadeMin,
                 source: "bridge"
             ))
