@@ -957,6 +957,33 @@ final class HueStore: ObservableObject {
         }
     }
 
+    func updateSchedule(_ schedule: HueSchedule, draft: HueScheduleDraft) {
+        if schedule.source == "local" {
+            if let idx = localSchedules.firstIndex(where: { $0.id == schedule.id }) {
+                localSchedules[idx] = HueSchedule(
+                    id: schedule.id,
+                    name: HueColorMath.clean(draft.name).isEmpty ? tr("Schedule") : HueColorMath.clean(draft.name),
+                    enabled: schedule.enabled,
+                    targetKind: draft.targetKind,
+                    targetID: draft.targetID,
+                    targetName: draft.targetName,
+                    triggerKind: draft.triggerKind,
+                    time: draft.time,
+                    offsetMin: draft.offsetMin,
+                    days: draft.days,
+                    action: draft.action,
+                    bri: draft.action == "on" ? draft.bri : nil,
+                    sceneID: draft.action == "scene" ? draft.sceneID : "",
+                    fadeMin: draft.fadeMin,
+                    source: "local"
+                )
+                try? settings.saveLocalSchedules(localSchedules)
+            }
+        } else {
+            client.updateSchedule(id: schedule.id, draft: draft, enabled: schedule.enabled)
+        }
+    }
+
     func toggleSchedule(_ schedule: HueSchedule, enabled: Bool) {
         if schedule.source == "local" {
             if let idx = localSchedules.firstIndex(where: { $0.id == schedule.id }) {

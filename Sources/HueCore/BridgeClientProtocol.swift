@@ -89,6 +89,7 @@ public protocol HueBridgeControlling: AnyObject {
     func allOff()
 
     func createSchedule(_ draft: HueScheduleDraft)
+    func updateSchedule(id: String, draft: HueScheduleDraft, enabled: Bool)
     func toggleSchedule(id: String, enabled: Bool)
     func deleteSchedule(id: String)
 

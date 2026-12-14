@@ -4,6 +4,7 @@ import SwiftUI
 /// Lists Hue Bridge schedules and Mac-local schedules, with enable/disable, delete, and creation sheet.
 struct SchedulesView: View {
     @EnvironmentObject var store: HueStore
+    @State private var editingSchedule: HueSchedule? = nil
 
     var body: some View {
         let schedules = store.allSchedules
@@ -56,7 +57,9 @@ struct SchedulesView: View {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(schedules) { schedule in
-                            ScheduleCard(schedule: schedule)
+                            ScheduleCard(schedule: schedule) {
+                                editingSchedule = schedule
+                            }
                         }
                     }
                     .frame(maxWidth: 780)
@@ -71,12 +74,19 @@ struct SchedulesView: View {
                 .tint(store.skinAccentColor)
                 .preferredColorScheme(store.preferredColorScheme)
         }
+        .sheet(item: $editingSchedule) { schedule in
+            NewScheduleSheet(prefill: nil, editing: schedule)
+                .environmentObject(store)
+                .tint(store.skinAccentColor)
+                .preferredColorScheme(store.preferredColorScheme)
+        }
     }
 }
 
 private struct ScheduleCard: View {
     @EnvironmentObject var store: HueStore
     let schedule: HueSchedule
+    let onEdit: () -> Void
     @State private var confirmDelete: Bool = false
 
     var body: some View {
@@ -136,6 +146,19 @@ private struct ScheduleCard: View {
                     .controlSize(.mini)
                 }
             } else {
+                Button {
+                    onEdit()
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(store.tr("Edit")) \(schedule.name)")
+                .help(store.tr("Edit"))
+
                 Button(role: .destructive) {
                     confirmDelete = true
                 } label: {
@@ -241,6 +264,7 @@ private struct NewScheduleSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let prefill: (kind: String, id: String)?
+    var editing: HueSchedule? = nil
 
     @State private var name: String = ""
     @State private var selectedTargetKey: String = ""
@@ -250,6 +274,7 @@ private struct NewScheduleSheet: View {
     @State private var offsetMin: Int = 0
     @State private var selectedDays: Set<String> = []
     @State private var action: String = "on"
+    @State private var sceneID: String = ""
     @State private var brightness: Double = 80
     @State private var fadeMin: Int = 0
 
@@ -263,8 +288,10 @@ private struct NewScheduleSheet: View {
     }
 
     private var targetOptions: [ScheduleTargetOption] {
+        let hueOnly = editing?.source == "bridge"
         var opts: [ScheduleTargetOption] = []
         for room in store.snapshot.rooms where !room.hueID.isEmpty {
+            if hueOnly && HueColorMath.providerPrefix(of: room.id) != "hue" { continue }
             opts.append(ScheduleTargetOption(
                 key: "room:\(room.id)",
                 kind: room.kind == "zone" ? "zone" : "room",
@@ -273,6 +300,7 @@ private struct NewScheduleSheet: View {
             ))
         }
         for light in store.snapshot.allLights {
+            if hueOnly && HueColorMath.providerPrefix(of: light.id) != "hue" { continue }
             opts.append(ScheduleTargetOption(
                 key: "light:\(light.id)",
                 kind: "light",
@@ -280,13 +308,34 @@ private struct NewScheduleSheet: View {
                 label: light.name
             ))
         }
+        if let existing = editing {
+            let keyPrefix = existing.targetKind == "light" ? "light" : "room"
+            let key = "\(keyPrefix):\(existing.targetID)"
+            if !existing.targetID.isEmpty && !opts.contains(where: { $0.key == key }) {
+                opts.insert(ScheduleTargetOption(
+                    key: key,
+                    kind: existing.targetKind,
+                    targetID: existing.targetID,
+                    label: existing.targetName.isEmpty ? existing.targetID : existing.targetName
+                ), at: 0)
+            }
+        }
         return opts
+    }
+
+    private var minuteOptions: [Int] {
+        var mins = Array(stride(from: 0, to: 60, by: 5))
+        if !mins.contains(minute) {
+            mins.append(minute)
+            mins.sort()
+        }
+        return mins
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(store.tr("New Schedule"))
+                Text(editing != nil ? store.tr("Edit") : store.tr("New Schedule"))
                     .font(store.scaledFont(14, weight: .semibold))
                 Spacer()
                 Text(store.scheduleMode == .bridge ? store.tr("Bridge") : store.tr("Mac"))
@@ -346,7 +395,7 @@ private struct NewScheduleSheet: View {
                                 .frame(width: 72)
                                 Text(":")
                                 Picker(store.tr("Minute"), selection: $minute) {
-                                    ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { m in
+                                    ForEach(minuteOptions, id: \.self) { m in
                                         Text(String(format: "%02d", m)).tag(m)
                                     }
                                 }
@@ -391,11 +440,23 @@ private struct NewScheduleSheet: View {
                         Picker(store.tr("Action"), selection: $action) {
                             Text(store.tr("Turn on")).tag("on")
                             Text(store.tr("Turn off")).tag("off")
+                            if !sceneID.isEmpty {
+                                Text(store.tr("Scene")).tag("scene")
+                            }
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
 
-                        if action == "on" {
+                        if action == "scene", !sceneID.isEmpty {
+                            HStack {
+                                Text(store.tr("Scene"))
+                                    .font(store.scaledFont(11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(store.sceneName(for: sceneID) ?? sceneID)
+                                    .font(store.scaledFont(11.5, weight: .medium))
+                            }
+                        } else if action == "on" {
                             HStack {
                                 Text(store.tr("Brightness"))
                                     .font(store.scaledFont(11.5))
@@ -442,7 +503,28 @@ private struct NewScheduleSheet: View {
         .frame(minWidth: 360, idealWidth: 410, maxWidth: 520, minHeight: 380, idealHeight: 500, maxHeight: 680)
         .fontDesign(store.fontDesign)
         .onAppear {
-            if let prefill = prefill {
+            if let existing = editing {
+                name = existing.name
+                let keyPrefix = existing.targetKind == "light" ? "light" : "room"
+                let candidate = "\(keyPrefix):\(existing.targetID)"
+                if targetOptions.contains(where: { $0.key == candidate }) {
+                    selectedTargetKey = candidate
+                }
+                triggerKind = existing.triggerKind
+                let parts = existing.time.split(separator: ":")
+                if parts.count == 2 {
+                    hour = HueColorMath.clamp(Int(parts[0]) ?? 7, 0, 23)
+                    minute = HueColorMath.clamp(Int(parts[1]) ?? 0, 0, 59)
+                }
+                offsetMin = existing.offsetMin
+                selectedDays = Set(existing.days.map { $0.lowercased() })
+                action = existing.action
+                sceneID = existing.sceneID
+                if let b = existing.bri {
+                    brightness = Double(HueColorMath.clamp(b, 1, 100))
+                }
+                fadeMin = existing.fadeMin
+            } else if let prefill = prefill {
                 let candidate = "\(prefill.kind):\(prefill.id)"
                 if targetOptions.contains(where: { $0.key == candidate }) {
                     selectedTargetKey = candidate
@@ -470,9 +552,14 @@ private struct NewScheduleSheet: View {
             days: Array(selectedDays).sorted(),
             action: action,
             bri: action == "on" ? Int(brightness) : nil,
+            sceneID: action == "scene" ? sceneID : "",
             fadeMin: fadeMin
         )
-        store.createSchedule(draft)
+        if let existing = editing {
+            store.updateSchedule(existing, draft: draft)
+        } else {
+            store.createSchedule(draft)
+        }
         dismiss()
     }
 }

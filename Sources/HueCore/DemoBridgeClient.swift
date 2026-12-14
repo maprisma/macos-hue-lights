@@ -491,6 +491,29 @@ public final class DemoBridgeClient: HueBridgeControlling {
         emit()
     }
 
+    public func updateSchedule(id: String, draft: HueScheduleDraft, enabled: Bool) {
+        guard let idx = schedules.firstIndex(where: { $0.id == id }) else { return }
+        schedules[idx] = HueSchedule(
+            id: id,
+            name: HueColorMath.clean(draft.name).isEmpty ? "Schedule" : HueColorMath.clean(draft.name),
+            enabled: enabled,
+            targetKind: draft.targetKind,
+            targetID: draft.targetID,
+            targetName: draft.targetName,
+            triggerKind: draft.triggerKind,
+            time: draft.time,
+            offsetMin: draft.offsetMin,
+            days: draft.days,
+            action: draft.action,
+            bri: draft.action == "on" ? draft.bri : nil,
+            sceneID: draft.action == "scene" ? draft.sceneID : "",
+            fadeMin: draft.fadeMin,
+            source: schedules[idx].source
+        )
+        schedules.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        emit()
+    }
+
     public func toggleSchedule(id: String, enabled: Bool) {
         if let idx = schedules.firstIndex(where: { $0.id == id }) {
             schedules[idx].enabled = enabled

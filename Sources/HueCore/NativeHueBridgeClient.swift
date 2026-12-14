@@ -636,6 +636,45 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
         }
     }
 
+    public func updateSchedule(id: String, draft: HueScheduleDraft, enabled: Bool) {
+        guard HueColorMath.validUUID(id),
+              let creds = credentials, let session = pinnedSession, let delegate = pinnedDelegate else { return }
+        let gen = connGeneration
+        guard let fullBody = Self.makeScheduleBody(
+            draft: draft,
+            scriptID: scheduleScriptID,
+            rooms: rooms,
+            bridgeHomeID: bridgeHomeID
+        ) else {
+            self.setError(code: "errCommand", text: "Schedule could not be saved (invalid settings).", args: ["invalid settings"])
+            self.emit()
+            return
+        }
+        var putBody: [String: Any] = ["enabled": enabled]
+        if let meta = fullBody["metadata"] { putBody["metadata"] = meta }
+        if let cfg = fullBody["configuration"] { putBody["configuration"] = cfg }
+        Task { [weak self] in
+            guard let self = self else { return }
+            let result = await Self.performRequest(
+                session: session,
+                delegate: delegate,
+                credentials: creds,
+                method: "PUT",
+                path: "/clip/v2/resource/behavior_instance/\(id)",
+                bodyData: Self.encodeJSON(putBody)
+            )
+            await MainActor.run {
+                guard self.connGeneration == gen else { return }
+                if case .failure(let err) = result {
+                    self.setError(code: "errCommand", text: "Command failed (\(err.message))", args: [err.message])
+                    self.emit()
+                } else {
+                    self.refresh()
+                }
+            }
+        }
+    }
+
     public func toggleSchedule(id: String, enabled: Bool) {
         guard HueColorMath.validUUID(id),
               let creds = credentials, let session = pinnedSession, let delegate = pinnedDelegate else { return }

@@ -1037,6 +1037,7 @@ public final class MultiProviderBridgeClient: HueBridgeControlling {
     }
 
     public func createSchedule(_ draft: HueScheduleDraft) { hueClient.createSchedule(draft) }
+    public func updateSchedule(id: String, draft: HueScheduleDraft, enabled: Bool) { hueClient.updateSchedule(id: id, draft: draft, enabled: enabled) }
     public func toggleSchedule(id: String, enabled: Bool) { hueClient.toggleSchedule(id: id, enabled: enabled) }
     public func deleteSchedule(id: String) { hueClient.deleteSchedule(id: id) }
 
