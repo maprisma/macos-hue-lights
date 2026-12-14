@@ -915,9 +915,11 @@ public final class HueToolDispatcher {
         }
         let requestedKind = (args["target_kind"]?.stringValue ?? "").lowercased()
         let resolved: (kind: String, id: String, name: String)? = {
-            if requestedKind == "room", let r = Self.resolveRoom(targetQuery, in: snap) { return ("room", r.id, r.name) }
+            if (requestedKind == "room" || requestedKind == "zone"), let r = Self.resolveRoom(targetQuery, in: snap) {
+                return (r.kind == "zone" ? "zone" : "room", r.id, r.name)
+            }
             if requestedKind == "light", let l = Self.resolveLight(targetQuery, in: snap) { return ("light", l.id, l.name) }
-            if let r = Self.resolveRoom(targetQuery, in: snap) { return ("room", r.id, r.name) }
+            if let r = Self.resolveRoom(targetQuery, in: snap) { return (r.kind == "zone" ? "zone" : "room", r.id, r.name) }
             if let l = Self.resolveLight(targetQuery, in: snap) { return ("light", l.id, l.name) }
             return nil
         }()

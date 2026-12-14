@@ -1150,6 +1150,7 @@ public struct HueBuiltModel: Equatable, Sendable {
     public let rooms: [HueRoom]
     public let lightCount: Int
     public let onCount: Int
+    public let bridgeHomeID: String
     public let bridgeHomeGroupedLight: String
     public let scheduleScriptID: String
     public let schedules: [HueSchedule]
@@ -1167,6 +1168,7 @@ public struct HueBuiltModel: Equatable, Sendable {
         rooms: [HueRoom],
         lightCount: Int,
         onCount: Int,
+        bridgeHomeID: String = "",
         bridgeHomeGroupedLight: String,
         scheduleScriptID: String,
         schedules: [HueSchedule],
@@ -1183,6 +1185,7 @@ public struct HueBuiltModel: Equatable, Sendable {
         self.rooms = rooms
         self.lightCount = lightCount
         self.onCount = onCount
+        self.bridgeHomeID = bridgeHomeID
         self.bridgeHomeGroupedLight = bridgeHomeGroupedLight
         self.scheduleScriptID = scheduleScriptID
         self.schedules = schedules
@@ -1203,8 +1206,8 @@ public enum HueModelBuilder {
     public static let maxMemberships = 1000
     public static let maxGroupScenes = 100
     public static let maxScenes = 1000
-    /// Hue Bridge built-in schedule / timer behavior_script UUID.
-    public static let defaultScheduleScriptID = "ff8957e3-2eb9-4699-a0c8-ad2cb3ede704"
+    /// Hue Bridge built-in Schedule behavior_script UUID.
+    public static let defaultScheduleScriptID = "7238c707-8693-4f19-9095-ccdc1444d228"
 
     public static func build(from resources: [[String: Any]]) -> HueBuiltModel {
         var byType: [String: [[String: Any]]] = [:]
@@ -1874,9 +1877,15 @@ public enum HueModelBuilder {
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
 
-        // bridge_home grouped_light
+        // bridge_home resource ID + grouped_light
+        var bridgeHomeID = ""
         var bridgeHomeGL = ""
         for home in byType["bridge_home"] ?? [] {
+            if bridgeHomeID.isEmpty,
+               let hid = home["id"] as? String,
+               HueColorMath.validUUID(hid) {
+                bridgeHomeID = hid
+            }
             for svc in (home["services"] as? [[String: Any]]) ?? [] {
                 if (svc["rtype"] as? String) == "grouped_light",
                    let rid = svc["rid"] as? String,
@@ -1885,7 +1894,7 @@ public enum HueModelBuilder {
                     break
                 }
             }
-            if !bridgeHomeGL.isEmpty { break }
+            if !bridgeHomeID.isEmpty && !bridgeHomeGL.isEmpty { break }
         }
 
         // behavior_script for schedules
@@ -1920,13 +1929,23 @@ public enum HueModelBuilder {
             let name = rawName.isEmpty ? "Schedule" : rawName
             let enabled = (inst["enabled"] as? Bool) ?? true
 
-            // Target
+            // Target (check explicit items before group so single-light schedules keep targetKind = "light")
             var targetKind = "room"
             var targetID = ""
             if let whereList = config["where"] as? [[String: Any]], let first = whereList.first {
-                let group = (first["group"] as? [String: Any]) ?? first
-                targetKind = (group["rtype"] as? String) ?? "room"
-                targetID = (group["rid"] as? String) ?? ""
+                if let items = first["items"] as? [[String: Any]],
+                   items.count == 1,
+                   let item = items.first,
+                   (item["rtype"] as? String) == "light",
+                   let rid = item["rid"] as? String,
+                   HueColorMath.validUUID(rid) {
+                    targetKind = "light"
+                    targetID = rid
+                } else {
+                    let group = (first["group"] as? [String: Any]) ?? first
+                    targetKind = (group["rtype"] as? String) ?? "room"
+                    targetID = (group["rid"] as? String) ?? ""
+                }
             }
             let targetName = nameByID[targetID] ?? (targetKind == "bridge_home" ? "Home" : targetID)
 
@@ -1940,7 +1959,11 @@ public enum HueModelBuilder {
             let tpType = (timePoint["type"] as? String) ?? "time"
             if tpType == "sunrise" || tpType == "sunset" {
                 triggerKind = tpType
-                offsetMin = JSONValue.optionalInt(timePoint, "offset") ?? 0
+                if let offDict = timePoint["offset"] as? [String: Any] {
+                    offsetMin = JSONValue.optionalInt(offDict, "minutes") ?? 0
+                } else {
+                    offsetMin = JSONValue.optionalInt(timePoint, "offset") ?? 0
+                }
             } else {
                 triggerKind = "time"
                 let t = (timePoint["time"] as? [String: Any]) ?? [:]
@@ -1955,19 +1978,64 @@ public enum HueModelBuilder {
             var action = "on"
             var bri: Int? = nil
             var sceneID = ""
-            if let recall = config["recall"] as? [String: Any],
-               let rid = recall["rid"] as? String, !rid.isEmpty {
-                action = "scene"
-                sceneID = rid
-            } else if let onDict = config["on"] as? [String: Any], (onDict["on"] as? Bool) == false {
-                action = "off"
-            } else if (config["turn_lights_off_after"] != nil) && (config["on"] == nil) && (config["dimming"] == nil) {
-                action = "off"
-            } else {
-                action = "on"
-                if let dim = config["dimming"] as? [String: Any],
-                   let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
-                    bri = Int(b.rounded())
+            var matchedWhat = false
+            if let whatList = config["what"] as? [[String: Any]] {
+                for entry in whatList {
+                    if let recall = entry["recall"] as? [String: Any],
+                       let rid = recall["rid"] as? String, !rid.isEmpty {
+                        action = "scene"
+                        sceneID = rid
+                        matchedWhat = true
+                        break
+                    }
+                    if let actions = entry["actions"] as? [[String: Any]] {
+                        for item in actions {
+                            let act = (item["action"] as? [String: Any]) ?? item
+                            if let onDict = act["on"] as? [String: Any], let isOn = onDict["on"] as? Bool {
+                                action = isOn ? "on" : "off"
+                                matchedWhat = true
+                                if isOn, let dim = act["dimming"] as? [String: Any],
+                                   let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
+                                    bri = Int(b.rounded())
+                                }
+                                break
+                            }
+                            if let dim = act["dimming"] as? [String: Any],
+                               let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
+                                action = "on"
+                                bri = Int(b.rounded())
+                                matchedWhat = true
+                                break
+                            }
+                        }
+                        if matchedWhat { break }
+                    }
+                    if let onDict = entry["on"] as? [String: Any], let isOn = onDict["on"] as? Bool {
+                        action = isOn ? "on" : "off"
+                        matchedWhat = true
+                        if isOn, let dim = entry["dimming"] as? [String: Any],
+                           let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
+                            bri = Int(b.rounded())
+                        }
+                        break
+                    }
+                }
+            }
+            if !matchedWhat {
+                if let recall = config["recall"] as? [String: Any],
+                   let rid = recall["rid"] as? String, !rid.isEmpty {
+                    action = "scene"
+                    sceneID = rid
+                } else if let onDict = config["on"] as? [String: Any], (onDict["on"] as? Bool) == false {
+                    action = "off"
+                } else if (config["turn_lights_off_after"] != nil) && (config["on"] == nil) && (config["dimming"] == nil) {
+                    action = "off"
+                } else {
+                    action = "on"
+                    if let dim = config["dimming"] as? [String: Any],
+                       let b = HueColorMath.finite(dim["brightness"], low: 1.0, high: 100.0) {
+                        bri = Int(b.rounded())
+                    }
                 }
             }
             var fadeMin = 0
@@ -2032,6 +2100,7 @@ public enum HueModelBuilder {
             rooms: rooms,
             lightCount: lights.count,
             onCount: totalOn,
+            bridgeHomeID: bridgeHomeID,
             bridgeHomeGroupedLight: bridgeHomeGL,
             scheduleScriptID: scheduleScriptID,
             schedules: schedules,

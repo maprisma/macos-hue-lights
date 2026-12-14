@@ -29,6 +29,7 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
     private var rooms: [HueRoom] = []
     private var lightCount: Int = 0
     private var onCount: Int = 0
+    private var bridgeHomeID: String = ""
     private var bridgeHomeGroupedLight: String = ""
     private var scheduleScriptID: String = HueModelBuilder.defaultScheduleScriptID
     private var schedules: [HueSchedule] = []
@@ -319,6 +320,7 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
         rooms = []
         lightCount = 0
         onCount = 0
+        bridgeHomeID = ""
         bridgeHomeGroupedLight = ""
         schedules = []
         entertainmentAreas = []
@@ -602,7 +604,16 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
     public func createSchedule(_ draft: HueScheduleDraft) {
         guard let creds = credentials, let session = pinnedSession, let delegate = pinnedDelegate else { return }
         let gen = connGeneration
-        let body = Self.makeScheduleBody(draft: draft, scriptID: scheduleScriptID)
+        guard let body = Self.makeScheduleBody(
+            draft: draft,
+            scriptID: scheduleScriptID,
+            rooms: rooms,
+            bridgeHomeID: bridgeHomeID
+        ) else {
+            self.setError(code: "errCommand", text: "Schedule could not be saved (invalid settings).", args: ["invalid settings"])
+            self.emit()
+            return
+        }
         Task { [weak self] in
             guard let self = self else { return }
             let result = await Self.performRequest(
@@ -1170,6 +1181,7 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
             rooms = model.rooms
             lightCount = model.lightCount
             onCount = model.onCount
+            bridgeHomeID = model.bridgeHomeID
             bridgeHomeGroupedLight = model.bridgeHomeGroupedLight
             scheduleScriptID = model.scheduleScriptID
             schedules = model.schedules
@@ -1821,12 +1833,18 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
         return body
     }
 
-    private static func makeScheduleBody(draft: HueScheduleDraft, scriptID: String) -> [String: Any] {
+    private static func makeScheduleBody(
+        draft: HueScheduleDraft,
+        scriptID: String,
+        rooms: [HueRoom],
+        bridgeHomeID: String
+    ) -> [String: Any]? {
+        guard HueColorMath.validUUID(draft.targetID) else { return nil }
         let timePoint: [String: Any]
         if draft.triggerKind == "sunrise" || draft.triggerKind == "sunset" {
             timePoint = [
                 "type": draft.triggerKind,
-                "offset": HueColorMath.clamp(draft.offsetMin, -60, 60),
+                "offset": ["minutes": HueColorMath.clamp(draft.offsetMin, -120, 120)],
             ]
         } else {
             let parts = draft.time.split(separator: ":")
@@ -1838,36 +1856,64 @@ public final class NativeHueBridgeClient: HueBridgeControlling {
             ]
         }
 
-        var when: [String: Any] = ["time_point": timePoint]
+        var whenExtended: [String: Any] = ["start_at": ["time_point": timePoint]]
         if !draft.days.isEmpty {
-            when["recurrence_days"] = draft.days
+            whenExtended["recurrence_days"] = draft.days
         }
 
-        var config: [String: Any] = [
-            "when": when,
-            "where": [["group": ["rid": draft.targetID, "rtype": draft.targetKind]]],
-        ]
-        if draft.action == "scene", HueColorMath.validUUID(draft.sceneID) {
-            config["recall"] = ["rid": draft.sceneID, "rtype": "scene"]
-            if draft.fadeMin > 0 {
-                config["fade_in_duration"] = ["seconds": draft.fadeMin * 60]
+        let group: [String: String]
+        let whereList: [[String: Any]]
+        var lightIDs: [String] = []
+        if draft.targetKind == "room" || draft.targetKind == "zone" {
+            group = ["rid": draft.targetID, "rtype": draft.targetKind]
+            whereList = [["group": group]]
+            if draft.action != "scene" {
+                if let room = rooms.first(where: { $0.id == draft.targetID && $0.kind == draft.targetKind }) {
+                    for l in room.lights where HueColorMath.validUUID(l.id) && !lightIDs.contains(l.id) {
+                        lightIDs.append(l.id)
+                    }
+                }
+                guard !lightIDs.isEmpty else { return nil }
             }
-        } else if draft.action == "off" {
-            config["on"] = ["on": false]
-            if draft.fadeMin > 0 {
-                config["fade_out_duration"] = ["seconds": draft.fadeMin * 60]
+        } else if draft.targetKind == "light" {
+            if let parentRoom = rooms.first(where: { $0.kind == "room" && $0.lights.contains(where: { $0.id == draft.targetID }) }) {
+                group = ["rid": parentRoom.id, "rtype": "room"]
+            } else if let parentZone = rooms.first(where: { $0.kind == "zone" && $0.lights.contains(where: { $0.id == draft.targetID }) }) {
+                group = ["rid": parentZone.id, "rtype": "zone"]
+            } else if HueColorMath.validUUID(bridgeHomeID) {
+                group = ["rid": bridgeHomeID, "rtype": "bridge_home"]
+            } else {
+                return nil
             }
+            whereList = [["group": group, "items": [["rid": draft.targetID, "rtype": "light"]]]]
+            lightIDs = [draft.targetID]
         } else {
-            config["on"] = ["on": true]
-            if let bri = draft.bri {
-                config["dimming"] = ["brightness": Double(HueColorMath.clamp(bri, 1, 100))]
-            }
-            if draft.fadeMin > 0 {
-                config["fade_in_duration"] = ["seconds": draft.fadeMin * 60]
-            }
+            return nil
         }
 
-        let name = HueColorMath.clean(draft.name).isEmpty ? "Schedule" : HueColorMath.clean(draft.name)
+        let what: [[String: Any]]
+        if draft.action == "scene" {
+            guard HueColorMath.validUUID(draft.sceneID) else { return nil }
+            what = [["group": group, "recall": ["rid": draft.sceneID, "rtype": "scene"]]]
+        } else {
+            var act: [String: Any] = ["on": ["on": draft.action != "off"]]
+            if draft.action != "off", let bri = draft.bri {
+                act["dimming"] = ["brightness": Double(HueColorMath.clamp(bri, 1, 100))]
+            }
+            let actions: [[String: Any]] = lightIDs.map { lid in
+                ["target": ["rid": lid, "rtype": "light"], "action": act]
+            }
+            what = [["group": group, "actions": actions]]
+        }
+
+        let config: [String: Any] = [
+            "where": whereList,
+            "when_extended": whenExtended,
+            "what": what,
+        ]
+        // Hue CLIP v2 ResourceName enforces maxLength: 32
+        let cleaned = HueColorMath.clean(draft.name)
+        let name = cleaned.isEmpty ? "Schedule" : String(cleaned.prefix(32))
         return [
             "type": "behavior_instance",
             "script_id": scriptID,
